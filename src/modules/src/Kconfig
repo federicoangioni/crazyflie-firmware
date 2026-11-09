@@ -233,6 +233,30 @@ config MOTORS_DSHOT_FLAPPER_SERVOS
         TIM5 is reserved for M1, so the buzzer deck, the rpm deck and the
         servo deck on TX2/RX2 (which all reconfigure TIM5) must be disabled.
 
+config MOTORS_DSHOT_PPM_THROTTLE
+  bool "Reproduce the PWM throttle curve of the ESCs over DSHOT"
+  depends on MOTORS_ESC_PROTOCOL_DSHOT
+  default n
+    help
+        With standard PWM the ESC maps the 1-2 ms pulse to power using its own
+        PPM Min/Max Throttle settings (BLHeli_S defaults: 1148/1832 us). DSHOT
+        ignores those settings and maps the motor ratio linearly to the full
+        throttle range, so the same ratio gives a different power. Enable this
+        to remap the ratio so that DSHOT gives the power the ESC produced over
+        PWM, e.g. to keep tuning done on a PWM-driven platform.
+
+config MOTORS_DSHOT_PPM_MIN_THROTTLE_US
+  int "PPM Min Throttle of the ESCs (us)"
+  depends on MOTORS_DSHOT_PPM_THROTTLE
+  range 1000 1999
+  default 1148
+
+config MOTORS_DSHOT_PPM_MAX_THROTTLE_US
+  int "PPM Max Throttle of the ESCs (us)"
+  depends on MOTORS_DSHOT_PPM_THROTTLE
+  range 1001 2000
+  default 1832
+
 config MOTORS_REQUIRE_ARMING
     bool "Require arming to be able to start motors and take off"
     default n

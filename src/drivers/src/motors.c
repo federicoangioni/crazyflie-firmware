@@ -51,6 +51,12 @@
 #ifdef CONFIG_MOTORS_DSHOT_FLAPPER_SERVOS
 #include "dshot_servos.h"
 #endif
+#ifdef CONFIG_MOTORS_DSHOT_PPM_THROTTLE
+#include "motors_ppm_throttle.h"
+#if CONFIG_MOTORS_DSHOT_PPM_MIN_THROTTLE_US >= CONFIG_MOTORS_DSHOT_PPM_MAX_THROTTLE_US
+#error "CONFIG_MOTORS_DSHOT_PPM_MIN_THROTTLE_US must be below CONFIG_MOTORS_DSHOT_PPM_MAX_THROTTLE_US"
+#endif
+#endif
 //FreeRTOS includes
 #include "task.h"
 
@@ -812,6 +818,12 @@ void motorsSetRatio(uint32_t id, uint16_t ithrust)
       else
 #endif
       {
+#ifdef CONFIG_MOTORS_DSHOT_PPM_THROTTLE
+        // Give the power the ESC produced for this ratio over standard PWM. motor_ratios
+        // (and the motor.mX logs) keep the ratio before the remap.
+        ratio = motorsPpmThrottleRemap(ratio, CONFIG_MOTORS_DSHOT_PPM_MIN_THROTTLE_US,
+                                       CONFIG_MOTORS_DSHOT_PPM_MAX_THROTTLE_US);
+#endif
         // Prepare DSHOT, firing it will be done synchronously with motorsBurstDshot.
         motorsPrepareDshot(id, ratio);
       }
