@@ -6,14 +6,15 @@
  * - STATE_HOVERING (1):   PID hover at target altitude
  * - STATE_RL_CONTROL (2): Neural-network direct motor control
  *
- * Observation vector (21 elements, matching jax_rl/env.py racing mode):
+ * Observation vector (23 elements, matching flapper_rl/core/env.py with obs_flap_freq):
  *   [0-2]   gate-relative position in world NED (gate_pos − drone_pos)
  *   [3-5]   body-frame velocity (u, v, w) from Kalman filter
  *   [6-9]   gate-relative quaternion (qw, qx, qy, qz)
  *   [10-12] angular rates (p, q, r) — body frame, rad/s
  *   [13-16] previous NN actions (in [-1, 1])
- *   [17-19] next-gate relative position in world NED (next_gate_pos − drone_pos)
- *   [20]    next-gate relative yaw (next_gate_yaw − drone_yaw, wrapped)
+ *   [17-18] measured flapping frequency (left, right), 2*f/FLAP_FREQ_MAX_HZ − 1
+ *   [19-21] next-gate relative position in world NED (next_gate_pos − drone_pos)
+ *   [22]    next-gate relative yaw (next_gate_yaw − drone_yaw, wrapped)
  *
  * Action vector (4 elements in [-1, 1]):
  *   [0]=left flap, [1]=right flap, [2]=dihedral/pitch, [3]=yaw
@@ -44,6 +45,7 @@
 #include "commander.h"
 #include "stabilizer_types.h"
 #include "supervisor.h"
+#include "motors.h"
 #include "neural_net.h"
 
 // ============================================================================
@@ -65,6 +67,15 @@
 #define PWM_MAX_M3     65535
 #define PWM_MIN_M4     0       // right flapping motor
 #define PWM_MAX_M4     60000
+
+// Measured flapping frequency observation (from the training config,
+// flapper_model/config/actuators_params.yaml)
+#define FLAP_GEAR_RATIO   (2000.0f / 121.0f)  // motor revolutions per wing stroke
+#define FLAP_FREQ_MAX_HZ  35.0f               // nominal flapping_max
+
+#if INPUT_DIM != 23 || !OBS_FLAP_FREQ || OBS_HISTORY != 0
+#error "rl_controller.c builds the 23-input observation (flapping frequencies, no history)"
+#endif
 
 #ifndef M_PI_F
 #define M_PI_F  3.14159265358979323846f
@@ -161,6 +172,9 @@ static float lastActions[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
 static float prevSimX = 0.0f;        // Previous position for gate-pass detection
 static float prevSimY = 0.0f;
 
+// Last valid measured flapping frequency (Hz): [0]=left (M2), [1]=right (M4)
+static float flapFreqHz[2] = {0.0f, 0.0f};
+
 // Observation and action buffers
 static float observation[INPUT_DIM];
 static float rlActions[OUTPUT_DIM];
@@ -223,6 +237,20 @@ static void ensureLogId(logVarId_t *id, const char *group, const char *name) {
 }
 
 // ============================================================================
+// Measured flapping frequency of one wing pair, as the policy sees it:
+// 2*f/FLAP_FREQ_MAX_HZ - 1, the same scale as the flap commands. The frequency
+// is the motor RPM from the bidirectional DSHOT telemetry over the gear ratio.
+// An invalid reading keeps the last valid one.
+// ============================================================================
+static float flapFreqObservation(int side, uint32_t motorId) {
+  uint16_t rpm = motorsGetRPM(motorId);
+  if (rpm != MOTORS_RPM_INVALID) {
+    flapFreqHz[side] = (float)rpm / (60.0f * FLAP_GEAR_RATIO);
+  }
+  return 2.0f * flapFreqHz[side] / FLAP_FREQ_MAX_HZ - 1.0f;
+}
+
+// ============================================================================
 // Initialize gate positions (called when entering RL mode)
 // ============================================================================
 static void initGates(void) {
@@ -255,8 +283,8 @@ static void initGates(void) {
 }
 
 // ============================================================================
-// Compute the 21-element observation vector for racing mode.
-// Matches jax_rl/env.py::_observe() racing branch.
+// Compute the 23-element observation vector for racing mode.
+// Matches flapper_rl/core/env.py::_observe() with obs_flap_freq.
 // ============================================================================
 static void computeObservation(void) {
   // ---- Read firmware state ------------------------------------------------
@@ -350,20 +378,24 @@ static void computeObservation(void) {
   observation[15] = lastActions[2];
   observation[16] = lastActions[3];
 
-  // ---- [17-19] Next gate position: next_gate_pos − drone_pos (world NED) --
-  observation[17] = gateX[next] - sim_x;
-  observation[18] = gateY[next] - sim_y;
-  observation[19] = gateZ[next] - sim_z;
+  // ---- [17-18] Measured flapping frequency (left = M2, right = M4) --------
+  observation[17] = flapFreqObservation(0, MOTOR_M2);
+  observation[18] = flapFreqObservation(1, MOTOR_M4);
+
+  // ---- [19-21] Next gate position: next_gate_pos − drone_pos (world NED) --
+  observation[19] = gateX[next] - sim_x;
+  observation[20] = gateY[next] - sim_y;
+  observation[21] = gateZ[next] - sim_z;
 
   // yaw -pi to pi
   // todo! check what the current yaw quaternion spits, would the euler angles be also from -2pi to 2pi or what?
-  // ---- [20] Next gate relative yaw: wrap(next_gate_yaw − drone_yaw) ------
+  // ---- [22] Next gate relative yaw: wrap(next_gate_yaw − drone_yaw) ------
   // Extract drone yaw from quaternion (same formula as env.py)
   float drone_yaw = atan2f(2.0f * (sim_qw * sim_qz + sim_qx * sim_qy),
                            1.0f - 2.0f * (sim_qy * sim_qy + sim_qz * sim_qz));
   float raw = gateYaw[next] - drone_yaw + M_PI_F;
   // fmodf can return negative values, so add 2π and take fmod again
-  observation[20] = fmodf(fmodf(raw, 2.0f * M_PI_F) + 2.0f * M_PI_F,
+  observation[22] = fmodf(fmodf(raw, 2.0f * M_PI_F) + 2.0f * M_PI_F,
                           2.0f * M_PI_F) - M_PI_F;
 
   // Store sim-frame position for gate-passing detection
@@ -425,8 +457,7 @@ static void applyActions(const float* act) {
   // Formula: pwm = zeroPwm + act * (PWM_MAX / 2)
   // (s_i is unused for servos — we use the raw act[] directly)
   int32_t raw_m1 = (int32_t)(zeroPwmM1 + act[2] * ((float)PWM_MAX_M1 * 0.5f));
-  // Same sign as the training env (flapper_rl/core/env.py). Policies trained before the
-  // flapper_model yaw-sign fix (k_N2 > 0, 2026-11) need the old "zeroPwmM3 - act[3]".
+  // Same sign as the training env (flapper_rl/core/env.py::_actions_to_pwm).
   int32_t raw_m3 = (int32_t)(zeroPwmM3 + act[3] * ((float)PWM_MAX_M3 * 0.5f));
 
   // Clip to per-motor [min, max] (matches _compute_control_states clamp)
@@ -510,7 +541,7 @@ static void rlControllerCompute(void) {
   // Detect gate crossing (uses prev position stored last step)
   checkGatePassing();
 
-  // Build the 21-element observation (gate-frame state + actions + next gate)
+  // Build the 23-element observation (gate-frame state + actions + flapping freqs + next gate)
   computeObservation();
 
   // Neural-network forward pass
