@@ -9,7 +9,7 @@
  * Observation vector (23 elements, matching flapper_rl/core/env.py with obs_flap_freq):
  *   [0-2]   gate-relative position in world NED (gate_pos − drone_pos)
  *   [3-5]   body-frame velocity (u, v, w) from Kalman filter
- *   [6-9]   gate-relative quaternion (qw, qx, qy, qz)
+ *   [6-9]   gate-relative quaternion (qw, qx, qy, qz), sign chosen so that qw >= 0
  *   [10-12] angular rates (p, q, r) — body frame, rad/s
  *   [13-16] previous NN actions (in [-1, 1])
  *   [17-18] measured flapping frequency (left, right), 2*f/FLAP_FREQ_MAX_HZ − 1
@@ -357,6 +357,16 @@ static void computeObservation(void) {
   float qx_rel = cg * sim_qx + sg * sim_qy;
   float qy_rel = cg * sim_qy - sg * sim_qx;
   float qz_rel = cg * sim_qz - sg * sim_qw;
+
+  // q and -q are the same attitude: the policy gets the one with w >= 0, as in
+  // env.py::_observe. The estimator's quaternion keeps the sign of how the
+  // drone turned to get here, and the policy was only trained on w >= 0.
+  if (qw_rel < 0.0f) {
+    qw_rel = -qw_rel;
+    qx_rel = -qx_rel;
+    qy_rel = -qy_rel;
+    qz_rel = -qz_rel;
+  }
 
   // Normalise (guard against drift)
   float norm = sqrtf(qw_rel*qw_rel + qx_rel*qx_rel + qy_rel*qy_rel + qz_rel*qz_rel);
