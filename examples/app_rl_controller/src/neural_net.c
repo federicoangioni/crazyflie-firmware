@@ -3,7 +3,7 @@
  * Source .params : /home/federico/projects/flapper/optimal-flapper-control/models/fig8/experiments/4ms_max_vel/latest.params
  * Trained        : 6000000000 steps  (2026-12-09 17:26:48)
  * Activation     : tanh   Backend: loop
- * Generated      : 2026-12-09T18:44:16+01:00
+ * Generated      : 2026-12-09T19:41:50+01:00
  */
 
 #include "neural_net.h"
